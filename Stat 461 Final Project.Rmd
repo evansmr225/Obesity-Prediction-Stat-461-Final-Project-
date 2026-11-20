@@ -1,0 +1,155 @@
+---
+title: "Stat 461 Final Project"
+author: "sdafasdfsafsdaf"
+date: "2026-11-19"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(lmtest)
+library(car)
+
+```
+
+## Cleaning Raw CSV File
+
+```{r cleaning_raw_data}
+cdc_data <- read.csv("Places Raw Input Data.csv", header=T)
+
+#Define Regions Based from States
+northeast <- c("Connecticut", "Maine", "Massachusetts", "New Hampshire",
+               "Rhode Island", "Vermont", "New Jersey", "New York", "Pennsylvania")
+midwest <- c("Illinois", "Indiana", "Michigan", "Ohio", "Wisconsin",
+             "Iowa", "Kansas", "Minnesota", "Missouri", "Nebraska",
+             "North Dakota", "South Dakota")
+south <- c("Delaware", "Florida", "Georgia", "Maryland", "North Carolina",
+           "South Carolina", "Virginia", "West Virginia", "District of Columbia", "Alabama",
+           "Kentucky", "Mississippi", "Tennessee", "Arkansas", "Louisiana",
+           "Oklahoma", "Texas")
+west <- c("Arizona", "Colorado", "Idaho", "Montana", "Nevada", "New Mexico",
+          "Utah", "Wyoming", "Alaska", "California", "Hawaii", "Oregon",
+          "Washington")
+cdc_data$Region <- ifelse(cdc_data$StateDesc %in% northeast, "Northeast",
+                   ifelse(cdc_data$StateDesc %in% midwest, "Midwest",
+                   ifelse(cdc_data$StateDesc %in% south, "South",
+                   ifelse(cdc_data$StateDesc %in% west, "West", NA))))
+unique(cdc_data$StateDesc[is.na(cdc_data$Region)])
+
+cdc_ageadj <- cdc_data[cdc_data$Data_Value_Type == "Age-adjusted prevalence",]
+
+columns <- c("OBESITY","CSMOKING","BINGE", "LPA", "LACKTRPT", "EMOTIONSPT", "FOODSTAMP", "LONELINESS", "HOUSINSECU", "SHUTUTILITY", "FOODINSECU", "SLEEP")
+
+cdc_ageadj <- cdc_ageadj[cdc_ageadj$MeasureId %in% columns,]
+
+cdc_reshape <- reshape(cdc_ageadj,idvar=c("LocationID","Region","LocationName", "TotalPop18plus"), timevar="MeasureId", direction="wide")
+
+cdc_final <- cdc_reshape[, c("LocationID", "Region", "LocationName", "TotalPop18plus", "Data_Value.OBESITY", "Data_Value.CSMOKING", "Data_Value.BINGE", "Data_Value.LPA", "Data_Value.LACKTRPT", "Data_Value.EMOTIONSPT", "Data_Value.FOODSTAMP", "Data_Value.LONELINESS", "Data_Value.HOUSINSECU", "Data_Value.SHUTUTILITY", "Data_Value.FOODINSECU", "Data_Value.SLEEP")]
+
+cdc_final <- cdc_final[complete.cases(cdc_final), ]
+# Convert total population 18 plus to numeric data type
+cdc_final$TotalPop18plus <- as.numeric(gsub(",", "", as.character(cdc_final$TotalPop18plus)))
+
+head(cdc_final)
+nrow(cdc_final)
+```
+## Fitting Model
+```{r fitting model}
+# convert region column to factor datatype
+cdc_final$Region <- factor(cdc_final$Region)
+# fit the model with only the intercept
+fit_lower <- lm(Data_Value.OBESITY ~ 1, data = cdc_final)
+# fit the model with all independent variables we are considering
+fit_upper <- lm(
+  Data_Value.OBESITY ~
+  TotalPop18plus +
+  Data_Value.CSMOKING +
+  Data_Value.LPA +
+  Data_Value.LACKTRPT +
+  Data_Value.EMOTIONSPT +
+  Data_Value.FOODSTAMP +
+  Data_Value.LONELINESS +
+  Data_Value.HOUSINSECU +
+  Data_Value.SHUTUTILITY +
+  Data_Value.FOODINSECU +
+  Data_Value.SLEEP,
+  data = cdc_final
+)
+
+# Fit the model using Akaike's Information Criterion
+model <- step(fit_lower, scope=list(lower = fit_lower, upper=fit_upper), direction = "both", trace = 0)
+summary(model)
+```
+
+## Testing assumptions
+
+```{r Testing Assumptions}
+# errors follow normal distribution
+shapiro.test(resid(model))
+qqnorm(resid(model))
+qqline(resid(model), col = "red", lwd = 3)
+
+# errors have constant variance
+lmtest::bptest(model)
+plot(model, which=3)
+# errors have constant variance and model is linear
+plot(model, which=1)
+# individual independent variables are linear
+car::crPlots(model)
+```
+The Normal Q-Q Plot indicates that the residuals follow a mostly normal distribution except at more extreme quantiles especially at quantiles below -2.5 and above 2.5 to a lesser extent. The Shapiro-Wilk normality test has a p-value of 0.04 and thus rejects the null hypothesis that the residuals follow a normal distribution and provides sufficient evidence that they do not follow a normal distribution at the alpha equals 0.05 significance level, but this test is sensitive to large sample sizes, and the Normal Q-Q plot shows the distribution is normal except at the more extreme quantiles.
+
+On the Fitted values against Residuals plot, the red line, a smoothed trend line generated via lowess fitted to the residuals across the range of fitted values that would ideally be horizontal and centered at zero is below zero at fitted values around 25-30, above zero at fitted values around 35-40, and gradually declines from around 40 onward. This line indicates that there might be some slight nonlinearity. Futhermore, the vertical spread of the residuals is mostly the same across the fitted values which mostly supports the assumption of constant variance. However, for the Breusch-Pagan test we have a very small p-value so we reject the null hypothesis that the errors have constant variance and have evidence to support the alternative hypothesis that the errors do not have constant variance at the alpha equals 0.001 level significance. Futhermore, the smoothed trend line generated via lowess has a ushape which further indicates that the assumption of constant variance is violated. 
+
+To help determine if each independent variable has a linear relationship with the model to determine which independent variables we may need to add nonlinear terms for, we create partial residual plots for each independent variable. These plots are formed as $$\text{Residuals} + \hat{\beta}_i X_i \text{ versus } X_i,$$
+where
+* $\text{Residuals} =$ residuals from the full model,
+* $\hat{\beta}_i =$ regression coefficient from the $i$-th independent variable in the full model,
+* $X_i =$ the $i$-th independent variable.
+
+These plots have a pink line that is a linear least squares fit and a purple line that is a lowess curve fitted using local regression instead of fitting a single global equation across all the data. If the lowess curve follows the linear least squares fit, then it suggests a linear term for that independent variable is adequate, but if it doesn't then it suggests that a nonlinear form for that independent variable may be better. 
+
+These plots show us that the total population and smoking independent variables seem to deviate most from a linear relationship.  
+
+## Fitting model with nonlinear polynomial terms
+
+We've decided to try fitting the model with squared polynomial terms because it showed the most obvious signs of needing a polynomial fit. We do not change population because it made our normality assumption much worse.
+
+```{r fitting model with polynomial terms}
+# convert region column to factor datatype
+cdc_final$Region <- factor(cdc_final$Region)
+poly_fit_lower <- lm(Data_Value.OBESITY ~ 1, data = cdc_final)
+poly_fit_upper <- lm(
+  Data_Value.OBESITY ~
+  TotalPop18plus +
+  Data_Value.CSMOKING +
+  poly(Data_Value.CSMOKING, 2, raw=TRUE) +
+  Data_Value.LPA +
+  Data_Value.LACKTRPT +
+  Data_Value.EMOTIONSPT +
+  Data_Value.FOODSTAMP +
+  Data_Value.LONELINESS +
+  Data_Value.HOUSINSECU +
+  Data_Value.SHUTUTILITY +
+  Data_Value.FOODINSECU +
+  Data_Value.SLEEP,
+  data = cdc_final
+)
+
+poly_model <- step(fit_lower, scope=list(lower = poly_fit_lower, upper=poly_fit_upper), direction = "both", trace = 0)
+summary(poly_model)
+```
+```{r Testing Model Assumptions}
+# errors follow normal distribution
+shapiro.test(resid(poly_model))
+qqnorm(resid(poly_model))
+qqline(resid(poly_model), col = "red", lwd = 3)
+
+# errors have constant variance and model is linear
+lmtest::bptest(poly_model)
+plot(poly_model, which=1)
+plot(poly_model, which=3)
+car::crPlots(poly_model)
+```
+These results show that the model performs better overall because it has higher R^2 and lower RSE, better meets assumptions of linearity and constant variance, but performs worse with the normality assumption
