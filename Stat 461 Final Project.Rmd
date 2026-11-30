@@ -9,13 +9,15 @@ output: html_document
 knitr::opts_chunk$set(echo = TRUE)
 
 library(lmtest)
+#install sandwich package to compute covariance matrix estimators for when homoscedasticity is violated
+library(sandwich)
 library(car)
 
 ```
 
 ## Cleaning Raw CSV File
 
-```{r cleaning_raw_data}
+```{r Cleaning Raw Data}
 cdc_data <- read.csv("Places Raw Input Data.csv", header=T)
 
 #Define Regions Based from States
@@ -47,33 +49,45 @@ cdc_reshape <- reshape(cdc_ageadj,idvar=c("LocationID","Region","LocationName", 
 
 cdc_final <- cdc_reshape[, c("LocationID", "Region", "LocationName", "TotalPop18plus", "Data_Value.OBESITY", "Data_Value.CSMOKING", "Data_Value.BINGE", "Data_Value.LPA", "Data_Value.LACKTRPT", "Data_Value.EMOTIONSPT", "Data_Value.FOODSTAMP", "Data_Value.LONELINESS", "Data_Value.HOUSINSECU", "Data_Value.SHUTUTILITY", "Data_Value.FOODINSECU", "Data_Value.SLEEP")]
 
+names(cdc_final) <- c(
+  "location_id", "region", "location_name", "total_pop_18_plus",
+  "obesity", "smoking", "binge_drinking", "physical_inactivity",
+  "lack_transportation", "lack_social_support", "food_stamps",
+  "loneliness", "housing_insecurity", "utility_shutoff",
+  "food_insecurity", "short_sleep"
+)
+
 cdc_final <- cdc_final[complete.cases(cdc_final), ]
 # Convert total population 18 plus to numeric data type
-cdc_final$TotalPop18plus <- as.numeric(gsub(",", "", as.character(cdc_final$TotalPop18plus)))
+cdc_final$total_pop_18_plus <- as.numeric(gsub(",", "", as.character(cdc_final$total_pop_18_plus)))
 
 head(cdc_final)
 nrow(cdc_final)
+
+# convert region column to factor datatype
+cdc_final$region <- factor(cdc_final$region)
 ```
 ## Fitting Model
-```{r fitting model}
-# convert region column to factor datatype
-cdc_final$Region <- factor(cdc_final$Region)
+```{r Fitting Initial Multi Regression Model}
+
 # fit the model with only the intercept
-fit_lower <- lm(Data_Value.OBESITY ~ 1, data = cdc_final)
+fit_lower <- lm(obesity ~ 1, data = cdc_final)
 # fit the model with all independent variables we are considering
 fit_upper <- lm(
-  Data_Value.OBESITY ~
-  TotalPop18plus +
-  Data_Value.CSMOKING +
-  Data_Value.LPA +
-  Data_Value.LACKTRPT +
-  Data_Value.EMOTIONSPT +
-  Data_Value.FOODSTAMP +
-  Data_Value.LONELINESS +
-  Data_Value.HOUSINSECU +
-  Data_Value.SHUTUTILITY +
-  Data_Value.FOODINSECU +
-  Data_Value.SLEEP,
+  obesity ~
+    total_pop_18_plus +
+    smoking +
+    physical_inactivity +
+    lack_transportation +
+    lack_social_support +
+    food_stamps +
+    loneliness +
+    housing_insecurity +
+    utility_shutoff +
+    food_insecurity +
+    short_sleep + 
+    binge_drinking +
+    region,
   data = cdc_final
 )
 
@@ -83,73 +97,384 @@ summary(model)
 ```
 
 ## Testing assumptions
-
-```{r Testing Assumptions}
-# errors follow normal distribution
+We use the Shapiro Wilk test to test the null hypothesis that the residuals come from a normal distribution versus the alternative hypothesis that the residuals do not come from a normal distribution. We use the Breusch-Pagan test to test the null hypothesis that the error variance is constant across the predictor variables vs the alternative hypothesis that the error variance is not constant and depends on at least one of the predictor variables. 
+```{r Initial Multi Regression Model Assumption Tests}
 shapiro.test(resid(model))
+lmtest::bptest(model)
+```
+The Shapiro-Wilk test has a p-value of 0.0019 so we reject the null hypothesis that the residuals come from a normal distribution and have evidence to support the alternative hypothesis that the residuals do not come from a normal distribution. Because we have such a large sample size, this test is sensitive to large sample sizes, and the the Normal Q-Q plot shows the distribution is normal except at the more extreme quantiles, this rejection is not a major concern. The Breusch-Pagan test have a p-value below 2.2e-16 so we reject the null hypothesis that the error variance is constant across the predictor variables and have evidence to support the alternative hypothesis that the error variance is not constant and depends on at least one of the predictor variables. 
+
+To graphically check the normality of errors assumption, we plot a normal quantile quantile plot. To check for linearity and constant variance, we plot a residuals vs fitted values plot and to further check for constant variance we plot a scale location plot.
+
+```{r Initial Multi Regression Model Normal Q-Q Plot}
+# errors follow normal distribution
 qqnorm(resid(model))
 qqline(resid(model), col = "red", lwd = 3)
-
-# errors have constant variance
-lmtest::bptest(model)
-plot(model, which=3)
-# errors have constant variance and model is linear
-plot(model, which=1)
-# individual independent variables are linear
-car::crPlots(model)
 ```
-The Normal Q-Q Plot indicates that the residuals follow a mostly normal distribution except at more extreme quantiles especially at quantiles below -2.5 and above 2.5 to a lesser extent. The Shapiro-Wilk normality test has a p-value of 0.04 and thus rejects the null hypothesis that the residuals follow a normal distribution and provides sufficient evidence that they do not follow a normal distribution at the alpha equals 0.05 significance level, but this test is sensitive to large sample sizes, and the Normal Q-Q plot shows the distribution is normal except at the more extreme quantiles.
+The Normal Q-Q Plot indicates that the residuals follow a mostly normal distribution except at more extreme quantiles especially at quantiles below -2.5 and above 2.5.
+```{r Initial Multi Linear Regression Linearity and Constant Variance Graphs}
+plot(model, which=3)
+plot(model, which=1)
+```
 
-On the Fitted values against Residuals plot, the red line, a smoothed trend line generated via lowess fitted to the residuals across the range of fitted values that would ideally be horizontal and centered at zero is below zero at fitted values around 25-30, above zero at fitted values around 35-40, and gradually declines from around 40 onward. This line indicates that there might be some slight nonlinearity. Futhermore, the vertical spread of the residuals is mostly the same across the fitted values which mostly supports the assumption of constant variance. However, for the Breusch-Pagan test we have a very small p-value so we reject the null hypothesis that the errors have constant variance and have evidence to support the alternative hypothesis that the errors do not have constant variance at the alpha equals 0.001 level significance. Futhermore, the smoothed trend line generated via lowess has a ushape which further indicates that the assumption of constant variance is violated. 
+On the Fitted values against Residuals plot, the red line, a smoothed trend line generated via lowess fitted to the residuals across the range of fitted values that would ideally be horizontal and centered at zero is below zero at fitted values around 25-30, above zero at fitted values around 35-40, and gradually declines from around 40 onward. This line indicates that there might be some slight nonlinearity. Futhermore, the vertical spread of the residuals is mostly the same across the fitted values which mostly supports the assumption of constant variance However, in the scale location plot the smoothed trend line generated via lowess has a ushape which further indicates that the assumption of constant variance is violated. 
 
-To help determine if each independent variable has a linear relationship with the model to determine which independent variables we may need to add nonlinear terms for, we create partial residual plots for each independent variable. These plots are formed as $$\text{Residuals} + \hat{\beta}_i X_i \text{ versus } X_i,$$
-where
-* $\text{Residuals} =$ residuals from the full model,
-* $\hat{\beta}_i =$ regression coefficient from the $i$-th independent variable in the full model,
-* $X_i =$ the $i$-th independent variable.
+To help determine if each independent variable has a linear relationship with the model to determine which independent variables we may need to add nonlinear terms for, we create partial residual plots for each independent variable. These plots are formed as $\text{Residuals} + \hat{\beta}_i X_i \text{ versus } X_i,$ where $\text{Residuals} =$ residuals from the full model, $\hat{\beta}_i =$ regression coefficient from the $i$-th independent variable in the full model, $X_i =$ the $i$-th independent variable.
 
 These plots have a pink line that is a linear least squares fit and a purple line that is a lowess curve fitted using local regression instead of fitting a single global equation across all the data. If the lowess curve follows the linear least squares fit, then it suggests a linear term for that independent variable is adequate, but if it doesn't then it suggests that a nonlinear form for that independent variable may be better. 
 
-These plots show us that the total population and smoking independent variables seem to deviate most from a linear relationship.  
+```{r Initial Multi Regression Model Partial Residual Plots}
+car::crPlots(model)
+```
 
-## Fitting model with nonlinear polynomial terms
 
-We've decided to try fitting the model with squared polynomial terms because it showed the most obvious signs of needing a polynomial fit. We do not change population because it made our normality assumption much worse.
+These partial residual plots show us that the total population and smoking independent variables seem to deviate most from a linear relationship.
 
-```{r fitting model with polynomial terms}
-# convert region column to factor datatype
-cdc_final$Region <- factor(cdc_final$Region)
-poly_fit_lower <- lm(Data_Value.OBESITY ~ 1, data = cdc_final)
-poly_fit_upper <- lm(
-  Data_Value.OBESITY ~
-  TotalPop18plus +
-  Data_Value.CSMOKING +
-  poly(Data_Value.CSMOKING, 2, raw=TRUE) +
-  Data_Value.LPA +
-  Data_Value.LACKTRPT +
-  Data_Value.EMOTIONSPT +
-  Data_Value.FOODSTAMP +
-  Data_Value.LONELINESS +
-  Data_Value.HOUSINSECU +
-  Data_Value.SHUTUTILITY +
-  Data_Value.FOODINSECU +
-  Data_Value.SLEEP,
+```{r Testing Multicollinearity Initial Multi Regression Model}
+vif(model)
+```
+There is some multicollinearity with utility_shutoff but for the most part it is fine.
+
+## Fitting model with nonlinear transformations
+
+We've decided to try fitting the model with an added squared term for smoking and the logarithmic transformation of total population because these variables showed the most obvious signs of benefiting from a transformation.
+
+
+```{r Fitting Transformations Model}
+cdc_final$region <- factor(cdc_final$region)
+transformation_fit_lower <- lm(obesity ~ 1, data = cdc_final)
+transformation_fit_upper <- lm(
+  obesity ~
+    log(total_pop_18_plus) +
+    poly(smoking, 2, raw = TRUE) +
+    physical_inactivity +
+    lack_social_support +
+    food_stamps +
+    loneliness +
+    utility_shutoff +
+    short_sleep +
+    binge_drinking +
+    region,
   data = cdc_final
 )
-
-poly_model <- step(fit_lower, scope=list(lower = poly_fit_lower, upper=poly_fit_upper), direction = "both", trace = 0)
-summary(poly_model)
+transformation_model <- step(
+  fit_lower,
+  scope = list(lower = transformation_fit_lower, upper = transformation_fit_upper),
+  direction = "both",
+  trace = 0
+)
+summary(transformation_model)
 ```
-```{r Testing Model Assumptions}
+```{r Transformation Model Assumption Tests}
+shapiro.test(resid(transformation_model))
+lmtest::bptest(transformation_model)
+```
+Because the Shapiro-Wilk test has a p-value of 2.855e-05, we reject the null hypothesis that the residuals follow a normal distribution and have evidence to suggest that the residuals do not follow a normal distribution at the $\alpha=0.05$ level significance. This result is worse than the model without the transformations but we believe it is worth the trade off to improve the performance of the model and the linearity and constant variance assumptions. The Breusch-Pagan test result has a p-value of less than 2.2e-16 or very close to zero so based on the test the assumption is not improved. However, the graphs in the next section show the strength of this assumption has improved.  
+
+```{r Transformation Model Q-Q Plot}
 # errors follow normal distribution
-shapiro.test(resid(poly_model))
-qqnorm(resid(poly_model))
-qqline(resid(poly_model), col = "red", lwd = 3)
-
-# errors have constant variance and model is linear
-lmtest::bptest(poly_model)
-plot(poly_model, which=1)
-plot(poly_model, which=3)
-car::crPlots(poly_model)
+qqnorm(resid(transformation_model))
+qqline(resid(transformation_model), col = "red", lwd = 3)
 ```
-These results show that the model performs better overall because it has higher R^2 and lower RSE, better meets assumptions of linearity and constant variance, but performs worse with the normality assumption
+Like with the previous model the sample quantiles drift away from the theoretical quantiles below the theoretical qunatile of -2.5. However, there is some slight drift away from the theoretical qunantiles at and above the theoretical quantile of 1.5. The normality assumption appears weaker based on this graph. 
+```{r Transfomrations Model Linearity and Constant Variance Grpahs}
+# errors have constant variance and model is linear
+
+plot(transformation_model, which=1)
+plot(transformation_model, which=3)
+
+```
+On the Fitted values against Residuals plot, the smoothed trend line is below zero at fitted values around 25-30, above zero at fitted values around 35-40, gradually declines, and then increases from around 43 onward. The line is much closer to zero across all the fitted values which tells us that the linearity and constant variance assumptions have improved. The Scale-Location graph also shows improvement in the constant variance assumption with the smoothed trend line having a much less steep slope. 
+
+```{r Transformation Component Plus Residual Plots}
+car::crPlots(transformation_model)
+```
+
+The component plus residual plots for smoking and total population 18 plus show improvements with the linearity assumption because their purple smoothed trend line are much closer to the blue linear regression line for most of their data points. 
+
+```{r Testing Multicollinearty Transformation Model}
+vif(transformation_model)
+
+# Create squared smoking variable
+cdc_final$smoking_sq <- cdc_final$smoking^2
+cdc_final$total_pop_log <- log(cdc_final$total_pop_18_plus)
+
+# Create multicollinearity matrix
+cor_matrix <- cor(cdc_final[, c(
+  "smoking",
+  "smoking_sq",
+  "total_pop_log",
+  "physical_inactivity",
+  "binge_drinking",
+  "loneliness",
+  "utility_shutoff",
+  "lack_social_support",
+  "food_stamps"
+)])
+
+# Display matrix
+cor_matrix
+```
+We created an ANOVA table for the transformation multi linear regression model to show its overall performance.
+
+```{r Transformation Model Overall ANOVA}
+# extract regression coefficient estimates, dependent variable, fitted values, and residuals from transformation model
+b_tm <- coef(transformation_model)
+y_tm <- model.response(model.frame(transformation_model))
+fitted_tm <- fitted(transformation_model)
+res_tm <- residuals(transformation_model)
+
+# calculate regression statistics
+df_reg_tm <- length(b_tm) - 1
+ss_reg_tm <- sum((fitted_tm - mean(y_tm))^2)
+ms_reg_tm <- ss_reg_tm / df_reg_tm
+
+# calculate error statistics
+df_error_tm <- transformation_model$df.residual
+ss_error_tm <- sum(res_tm^2)
+ms_error_tm <- ss_error_tm / df_error_tm
+
+# calculate total statistics
+df_total_tm <- df_reg_tm + df_error_tm
+ss_total_tm <- ss_reg_tm + ss_error_tm
+
+# calculate R^2 and Adjusted R^2
+r_sq_tm <- ss_reg_tm / ss_total_tm
+adj_r_sq_tm <- 1 - ((1 - r_sq_tm) * df_total_tm / df_error_tm)
+
+# calculate f test statistic and p-value
+f_val_tm <- ms_reg_tm / ms_error_tm
+p_val_f_tm <- pf(f_val_tm, df1 = df_reg_tm, df2 = df_error_tm, lower.tail = FALSE)
+
+# create ANOVA table
+overall_anova_table_tm <- data.frame(
+  source = c("regression", "residual", "Total"),
+  df = c(df_reg_tm, df_error_tm, df_reg_tm + df_error_tm),
+  sum_sq = round(c(ss_reg_tm, ss_error_tm, ss_total_tm), 4),
+  mean_sq = round(c(ms_reg_tm, ms_error_tm, NA), 4),
+  f_value = round(c(f_val_tm, NA, NA), 3),
+  p_value = c(signif(p_val_f_tm, 4), NA, NA),
+  r_squared = round(c(r_sq_tm, NA, NA), 4),
+  adj_r_squared = round(c(adj_r_sq_tm, NA, NA), 4),
+  row.names = NULL
+)
+
+# display ANOVA table
+cat("\nTransformation Multi Linear Regression Model Overall ANOVA\n")
+print(overall_anova_table_tm, row.names = FALSE)
+cat(sprintf(
+  "R-squared: %.4f | Adjusted R-squared: %.4f\n",
+  r_sq_tm,
+  adj_r_sq_tm
+))
+```
+This ANOVA table has a p-value very close to zero so we have evidence to suggest that this model is useful at the $\alpha=0.05$ significance level. We also have a great $R^2$ value of 0.7326 which indicates that 73.26% of the variance in the prevalance of obesity among counties is explained by the model and a great adjusted $R^2$ value of 0.7311.
+
+```{r Residuals Summary Table Transformation Model}
+q_res <- quantile(residuals(transformation_model), c(0, 0.25, 0.5, 0.75, 1), names = FALSE)
+residuals_table <- data.frame(
+  min = q_res[1],
+  q1 = q_res[2],
+  median = q_res[3],
+  q3 = q_res[4],
+  max = q_res[5]
+)
+cat("Residuals Summary\n")
+print(round(residuals_table, 4), row.names = FALSE)
+```
+We see this model has a minimum residual of -9.0824, a maximum residual of 9.0296, and a median residual of -0.0709 which is close to zero. The model is off by at most 10 percentages points in its prediction and close to 50% of the data is only off by 1.5 percentage points. 
+
+For the t-tests and confidence intervals for each of the regression coefficients, we calculated them using their variances from the ordinary least squares variance matrix for $$\hat{\beta}$$ which is equal to $\hat{\sigma}^2 (X'X)^{-1}$ and from White's robust covariance matrix that does not assume constant variance or homoscedasticity as it is technically called. White's robust covariance matrix is calculated using the `vcovHC()` function from the sandwich package with the type set to "HC0". It is equal to $$ (X'X)^{-1} X' \hat{\Omega} X (X'X)^{-1}$$ where $\hat{\Omega}$ is equal to a n by n matrix of the following form:
+$$
+\begin{pmatrix}
+e_1^2 & 0 & \cdots & 0 \\
+0 & e_2^2 & \cdots & 0 \\
+\vdots & \vdots & \ddots & \vdots \\
+0 & 0 & \cdots & e_n^2
+\end{pmatrix}
+$$
+
+```{r Transformation Model Coefficient Test Summary}
+
+v_ols_tm <- vcov(transformation_model)
+v_hc0_tm <- sandwich::vcovHC(transformation_model, type = "HC0")
+se_ols_tm <- sqrt(diag(v_ols_tm))
+se_hc0_tm <- sqrt(diag(v_hc0_tm))
+
+t_ols_tm <- b_tm / se_ols_tm
+t_hc0_tm <- b_tm / se_hc0_tm
+p_ols_tm <- 2 * pt(abs(t_ols_tm), df = df_error_tm, lower.tail = FALSE)
+p_hc0_tm <- 2 * pt(abs(t_hc0_tm), df = df_error_tm, lower.tail = FALSE)
+
+coef_table <- data.frame(
+  term = names(b_tm),
+  estimate = round(b_tm, 4),
+  se_ols = round(se_ols_tm, 4),
+  t_ols = round(t_ols_tm, 3),
+  p_ols = signif(p_ols_tm, 4),
+  se_hc0 = round(se_hc0_tm, 4),
+  t_hc0 = round(t_hc0_tm, 3),
+  p_hc0 = signif(p_hc0_tm, 4),
+  row.names = NULL
+)
+
+cat("\nTranformation Multi Regression Model Coefficient Estimates (Classical and Heteroskedacity Consistent)\n")
+print(coef_table, row.names = FALSE)
+```
+
+
+```{r Transformation Model 95% Confidence Intervals}
+t_crit_tm <- qt(0.975, df = df_error_tm)
+ci_table <- data.frame(
+  term = names(b_tm),
+  ols_lower = round(b_tm - t_crit_tm * se_ols_tm, 4),
+  ols_upper = round(b_tm + t_crit_tm * se_ols_tm, 4),
+  hc0_lower = round(b_tm - t_crit_tm * se_hc0_tm, 4),
+  hc0_upper = round(b_tm + t_crit_tm * se_hc0_tm, 4),
+  row.names = NULL
+)
+
+cat("\n95% Confidence Intervals (Classical vs. Heteroskedacity Consistent)\n")
+print(ci_table, row.names = FALSE)
+```
+
+To show the model's performance, we plot an actual vs predicted graph of the transformation model. We color the residuals on a spectrum between blue and red with blue being the lowest and red being the highest and display a legend with the color of the residuals at the 10th, 50th, and 90th percentiles. 
+
+```{r Actual vs Residuals Graph Transformation Model}
+# obtain residual vector
+actual <- model.response(model.frame(transformation_model))
+pred   <- fitted(transformation_model)
+res    <- abs(actual - pred)
+
+# generate colors from blue to red for each residual 
+# with blue being the lowest and red being the highest
+pal <- colorRampPalette(c("blue", "wheat", "red"))(100)
+colors <- pal[cut(res, breaks = 100, labels = FALSE)]
+plot(actual, pred, col = colors, pch = 16, cex = 0.7,
+     xlab = "Actual", ylab = "Predicted", main = "Actual vs. Predicted")
+# draw y = x line as reference
+abline(0, 1, col = "red", lwd = 2)
+# add a borderless legend to top left corner to show how point colors map to the
+# 10th, 50th, and 90th percentiles of residuals
+legend("topleft", legend = round(quantile(res, c(0.1, 0.5, 0.9)), 1),
+       col = pal[c(10, 50, 90)], pch = 16, title = "|Residual|", bty = "n")
+```
+This graph shows us that the model performs well overall with a clear positive relationship between the actual and predicted values. The model does not perform well with predictions below 25 and it is probably because there are so few below 25. 
+
+```{r coefficient ci plots transformation model}
+# Obtain estimates and 95% confidence intervals
+est <- coef(transformation_model)
+ci  <- confint(transformation_model)
+
+# Drop the intercept
+keep <- names(est) != "(Intercept)"
+est  <- est[keep]
+ci   <- ci[keep, , drop = FALSE]
+
+# Create vertical positions for coefficients
+y_pos <- seq_along(est)
+
+# Assign colors based on coefficient signs
+pt_colors <- ifelse(est >= 0, "blue", "red")
+
+# Add extra left margin for variable names
+par(mar = c(5, 16, 4, 6))
+
+# Plot coefficient estimates
+plot(
+  est, y_pos,
+  yaxt = "n",
+  xlim = range(c(ci, 0), na.rm = TRUE),
+  col = pt_colors,
+  pch = 16,
+  cex = 1.1,
+  xlab = "Coefficient Value (95% CI)",
+  ylab = "",
+  main = "Coefficient 95% CIs - Transformation Model"
+)
+
+# Add vertical line at zero
+abline(v = 0, col = "grey65", lwd = 1.2)
+
+# Draw horizontal confidence interval bars
+segments(
+  x0 = ci[, 1],
+  y0 = y_pos,
+  x1 = ci[, 2],
+  y1 = y_pos,
+  col = pt_colors,
+  lwd = 2
+)
+
+# Plot coefficient estimates over confidence intervals
+points(est, y_pos, col = pt_colors, pch = 16, cex = 1.1)
+
+# Add independent variable labels
+axis(
+  2,
+  at = y_pos,
+  labels = names(est),
+  las = 1,
+  tick = FALSE
+)
+
+```
+```{r hc0 coefficient ci plots transformation model}
+# Obtain estimates and 95% confidence intervals
+est <- coef(transformation_model)
+ci  <- lmtest::coefci(transformation_model, vcov. = vcovHC(transformation_model, type = "HC0"))
+
+# Drop the intercept
+keep <- names(est) != "(Intercept)"
+est  <- est[keep]
+ci   <- ci[keep, , drop = FALSE]
+
+# Create vertical positions for coefficients
+y_pos <- seq_along(est)
+
+# Assign colors based on coefficient signs
+pt_colors <- ifelse(est >= 0, "blue", "red")
+
+# Add extra left margin for variable names
+par(mar = c(5, 16, 4, 6))
+
+# Plot coefficient estimates
+plot(
+  est, y_pos,
+  yaxt = "n",
+  xlim = range(c(ci, 0), na.rm = TRUE),
+  col = pt_colors,
+  pch = 16,
+  cex = 1.1,
+  xlab = "Coefficient Value (95% CI)",
+  ylab = "",
+  main = "Coefficient Heteroskedacity Consistent 95% CIs - TM"
+)
+
+# Add vertical line at zero
+abline(v = 0, col = "grey65", lwd = 1.2)
+
+# Draw horizontal confidence interval bars
+segments(
+  x0 = ci[, 1],
+  y0 = y_pos,
+  x1 = ci[, 2],
+  y1 = y_pos,
+  col = pt_colors,
+  lwd = 2
+)
+
+# Plot coefficient estimates over confidence intervals
+points(est, y_pos, col = pt_colors, pch = 16, cex = 1.1)
+
+# Add independent variable labels
+axis(
+  2,
+  at = y_pos,
+  labels = names(est),
+  las = 1,
+  tick = FALSE
+)
+
+```
+

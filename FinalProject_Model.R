@@ -1,4 +1,4 @@
-setwd("C:/Users/awday/OneDrive/Regression R")
+#setwd("C:/Users/awday/OneDrive/Regression R")
 
 cdc_data <- read.csv("PLACES__Local_Data_for_Better_Health,_County_Data,_2025_release_20261113.csv", header=T)
 
