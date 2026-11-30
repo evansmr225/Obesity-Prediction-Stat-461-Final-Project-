@@ -1,0 +1,175 @@
+---
+title: "Regression_Final"
+author: "ADay"
+date: "2026-11-30"
+output: html_document
+---
+
+```{r include=FALSE}
+setwd("C:/Users/awday/OneDrive/Regression R")
+
+cdc_data <- read.csv("PLACES__Local_Data_for_Better_Health,_County_Data,_2025_release_20261113.csv", header=T)
+
+
+#Define Regions Based from States
+northeast <- c("Connecticut", "Maine", "Massachusetts", "New Hampshire",
+               "Rhode Island", "Vermont", "New Jersey", "New York", "Pennsylvania")
+midwest <- c("Illinois", "Indiana", "Michigan", "Ohio", "Wisconsin",
+             "Iowa", "Kansas", "Minnesota", "Missouri", "Nebraska",
+             "North Dakota", "South Dakota")
+south <- c("Delaware", "Florida", "Georgia", "Maryland", "North Carolina",
+           "South Carolina", "Virginia", "West Virginia", "District of Columbia", "Alabama",
+           "Kentucky", "Mississippi", "Tennessee", "Arkansas", "Louisiana",
+           "Oklahoma", "Texas")
+west <- c("Arizona", "Colorado", "Idaho", "Montana", "Nevada", "New Mexico",
+          "Utah", "Wyoming", "Alaska", "California", "Hawaii", "Oregon",
+          "Washington")
+cdc_data$Region <- ifelse(cdc_data$StateDesc %in% northeast, "Northeast",
+                          ifelse(cdc_data$StateDesc %in% midwest, "Midwest",
+                                 ifelse(cdc_data$StateDesc %in% south, "South",
+                                        ifelse(cdc_data$StateDesc %in% west, "West", NA))))
+unique(cdc_data$StateDesc[is.na(cdc_data$Region)])
+
+cdc_ageadj <- cdc_data[cdc_data$Data_Value_Type == "Age-adjusted prevalence",]
+
+columns <- c("OBESITY","CSMOKING","BINGE", "LPA", "LACKTRPT", "EMOTIONSPT", "FOODSTAMP", "LONELINESS", "HOUSINSECU", "SHUTUTILITY", "FOODINSECU", "SLEEP")
+
+cdc_ageadj <- cdc_ageadj[cdc_ageadj$MeasureId %in% columns,]
+
+cdc_reshape <- reshape(cdc_ageadj,idvar=c("LocationID","Region","LocationName", "TotalPop18plus"), timevar="MeasureId", direction="wide")
+
+cdc_final <- cdc_reshape[, c("LocationID", "Region", "LocationName", "TotalPop18plus", "Data_Value.OBESITY", "Data_Value.CSMOKING", "Data_Value.BINGE", "Data_Value.LPA", "Data_Value.LACKTRPT", "Data_Value.EMOTIONSPT", "Data_Value.FOODSTAMP", "Data_Value.LONELINESS", "Data_Value.HOUSINSECU", "Data_Value.SHUTUTILITY", "Data_Value.FOODINSECU", "Data_Value.SLEEP")]
+
+names(cdc_final) <- c(
+  "location_id", "region", "location_name", "total_pop_18_plus",
+  "obesity", "smoking", "binge_drinking", "physical_inactivity",
+  "lack_transportation", "lack_social_support", "food_stamps",
+  "loneliness", "housing_insecurity", "utility_shutoff",
+  "food_insecurity", "short_sleep"
+)
+
+cdc_final <- cdc_final[complete.cases(cdc_final), ]
+# Convert total population 18 plus to numeric data type
+cdc_final$total_pop_18_plus <- as.numeric(gsub(",", "", as.character(cdc_final$total_pop_18_plus)))
+
+head(cdc_final)
+nrow(cdc_final)
+
+# convert region column to factor datatype
+cdc_final$region <- factor(cdc_final$region)
+
+cdc_final$smoking_sq <- cdc_final$smoking*cdc_final$smoking
+```
+
+
+
+
+```{r include=FALSE}
+cdc_final <- cdc_final[,c("location_id", "location_name", "region",
+  "obesity", "smoking", "smoking_sq", "physical_inactivity", "loneliness", "short_sleep")]
+head(cdc_final)
+```
+
+
+```{r include=FALSE}
+# Create model with better multicollinearity
+poly_fit_lower <- lm(obesity ~ 1, data = cdc_final)
+poly_fit_upper <- lm(
+  obesity ~
+     poly(smoking, 2, raw = TRUE) + physical_inactivity + loneliness + short_sleep + region,
+  data = cdc_final
+)
+
+poly_model <- step(poly_fit_lower, scope=list(lower = poly_fit_lower, upper=poly_fit_upper), direction = "both", trace = 0)
+summary(poly_model)
+
+# errors follow normal distribution
+shapiro.test(resid(poly_model))
+qqnorm(resid(poly_model))
+qqline(resid(poly_model), col = "red", lwd = 3)
+
+# errors have constant variance and model is linear
+lmtest::bptest(poly_model)
+plot(poly_model, which=1)
+plot(poly_model, which=3)
+car::crPlots(poly_model)
+
+#Test VIF
+car::vif(poly_model)
+```
+
+
+
+
+Testing for Multicollinearity in the Model
+
+1st: Test Variance Inflation Factors
+```{r Testing for Multicollinearity in the Model}
+#Use vif function on model and round the numbers to 3 decimals
+round(car::vif(poly_model), 3)
+```
+The results have the highest GVIF value at 4.405 which is well below the level to worry about multicollinearity of 10.
+
+2nd: Multicollinearity Matrix
+```{r}
+# Create multicollinearity matrix
+cor_matrix <- cor(cdc_final[, c(
+  "smoking",
+  "smoking_sq",
+  "physical_inactivity",
+  "loneliness",
+  "short_sleep"
+)])
+
+#Display multicollinearity matrix
+corrplot::corrplot(cor_matrix, method="color", outline=TRUE, addCoef.col="black", tl.col="black", mar = c(0, 0, 2, 0))
+```
+
+The multicollinearity matrix shows strong positive correlation between multiple variables. This will cause our coefficients to be less accurate when trying to understand how each variables affects obesity
+
+
+
+Analysis of Variables
+```{r}
+#Dependent and Independent Variables
+variables <- c("obesity", "smoking", "physical_inactivity", "loneliness", "short_sleep")
+
+#Create Table
+summary_table <- data.frame(
+  Mean = sapply(cdc_final[variables], mean),
+  Median = sapply(cdc_final[variables], median),
+  Min = sapply(cdc_final[variables], min),
+  Max = sapply(cdc_final[variables], max),
+  Variance = sapply(cdc_final[variables], var),
+  Standard_Deviation = sapply(cdc_final[variables], sd)
+  )
+
+summary_table
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
