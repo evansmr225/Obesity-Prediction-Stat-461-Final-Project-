@@ -63,20 +63,211 @@ cdc_final$smoking_sq <- cdc_final$smoking*cdc_final$smoking
 
 
 
+Find the Best Model:
+We have decided to use log(total_population_18_plus)
 
-```{r include=FALSE}
-cdc_final <- cdc_final[,c("location_id", "location_name", "region",
-  "obesity", "smoking", "smoking_sq", "physical_inactivity", "loneliness", "short_sleep")]
-head(cdc_final)
+After manually testing many models we have found that many struggle with constant variance and normality. It appears that no model with these vairables have constant variance, so we will focus on finding the best model that passes the shapiro-wilks test for normality. To do that we are running through all possible combinations of the models that pass the test at alpha=.05 and checking ofr the best one.
+
+```{r echo=FALSE}
+# Minimum adjusted R-squared requirement
+R2_lower_bound <- 0.65
+
+# Shapiro significance level
+alpha <- 0.05
+
+# Define predictor groups
+predictors <- c(
+  "log(total_pop_18_plus)",
+  "poly(smoking, 2, raw = TRUE)",
+  "binge_drinking",
+  "physical_inactivity",
+  "lack_transportation",
+  "lack_social_support",
+  "food_stamps",
+  "loneliness",
+  "housing_insecurity",
+  "utility_shutoff",
+  "food_insecurity",
+  "short_sleep",
+  "region"
+)
+
+# Generate all possible combinations
+all_combinations <- list()
+
+for (i in 0:length(predictors)) {
+  if (i == 0) {
+    all_combinations[[length(all_combinations) + 1]] <- character(0)
+  } else {
+    all_combinations <- c(
+      all_combinations,
+      combn(predictors, i, simplify = FALSE)
+    )
+  }
+}
+
+# Store results
+results_list <- list()
+
+models_tested <- 0
+models_failed <- 0
+
+# Test every model
+for (i in seq_along(all_combinations)) {
+
+  selected <- all_combinations[[i]]
+
+  # Create formula
+  if (length(selected) == 0) {
+    formula <- obesity ~ 1
+  } else {
+    formula <- as.formula(
+      paste("obesity ~", paste(selected, collapse = " + "))
+    )
+  }
+
+  # Fit model
+  current_model <- tryCatch(
+    lm(formula, data = cdc_final),
+    error = function(e) {
+      models_failed <<- models_failed + 1
+      NULL
+    }
+  )
+
+  if (is.null(current_model)) next
+
+  models_tested <- models_tested + 1
+
+  # Calculate R-squared and adjusted R-squared
+  model_summary <- summary(current_model)
+
+  r_squared <- model_summary$r.squared
+  adjusted_r2 <- model_summary$adj.r.squared
+
+  # Keep models with adjusted R-squared >= 0.70
+  if (is.na(adjusted_r2) ||
+      adjusted_r2 < R2_lower_bound) next
+
+  # Calculate Shapiro-Wilk p-value
+  shapiro_result <- tryCatch(
+    shapiro.test(resid(current_model))$p.value,
+    error = function(e) NA_real_
+  )
+
+  # Keep only models passing Shapiro-Wilk
+  if (is.na(shapiro_result) ||
+      shapiro_result <= alpha) next
+
+  # Save results
+  results_list[[length(results_list) + 1]] <- data.frame(
+    Model = paste(selected, collapse = " + "),
+    R2 = r_squared,
+    Adjusted_R2 = adjusted_r2,
+    Shapiro_P = shapiro_result
+  )
+}
+
+# Combine results
+if (length(results_list) > 0) {
+
+  results <- do.call(rbind, results_list)
+
+  # Sort by highest adjusted R-squared
+  results <- results[order(-results$Adjusted_R2), ]
+
+  # Display top 20 models
+  print(head(results, 20), row.names = FALSE)
+
+} else {
+  results <- data.frame()
+  cat("No models met the specified requirements.\n")
+}
+
+# Display search statistics
+cat("\nTotal possible models:", length(all_combinations))
+cat("\nSuccessfully fitted:", models_tested)
+cat("\nFailed:", models_failed)
+cat("\nModels passing requirements:", nrow(results), "\n")
 ```
+
+Test the models that passed now for AIC and VIF
+
+```{r echo=FALSE}
+# Store results
+vif_results <- data.frame(
+  Model = character(),
+  Adjusted_R2 = numeric(),
+  Shapiro_P = numeric(),
+  AIC = numeric(),
+  Max_Adjusted_GVIF = numeric(),
+  stringsAsFactors = FALSE
+)
+
+# Check only models that passed the previous search
+for (i in 1:nrow(results)) {
+
+  # Get model formula
+  model_formula <- as.formula(
+    paste("obesity ~", results$Model[i])
+  )
+
+  # Refit model
+  current_model <- lm(
+    model_formula,
+    data = cdc_final
+  )
+
+  # Calculate VIF / adjusted GVIF
+  vif_values <- tryCatch(
+    car::vif(current_model),
+    error = function(e) NULL
+  )
+
+  if (is.null(vif_values)) next
+
+  # Handle ordinary VIF or adjusted GVIF
+  if (is.matrix(vif_values)) {
+    adjusted_gvif <- vif_values[, "GVIF"] ^
+      (1 / (2 * vif_values[, "Df"]))
+
+    max_gvif <- max(adjusted_gvif, na.rm = TRUE)
+
+  } else {
+    max_gvif <- max(vif_values, na.rm = TRUE)
+  }
+
+  # Save results
+  vif_results[nrow(vif_results) + 1, ] <- list(
+    results$Model[i],
+    results$Adjusted_R2[i],
+    results$Shapiro_P[i],
+    AIC(current_model),
+    max_gvif
+  )
+}
+
+# Sort by highest adjusted R-squared
+vif_results <- vif_results[
+  order(-vif_results$Adjusted_R2),
+]
+
+# Display top 20 models
+print(head(vif_results, 20), row.names = FALSE)
+
+# Display total models checked
+cat("\nModels checked:", nrow(vif_results), "\n")
+```
+
+Of these results, the 3rd Model: log(total_pop_18_plus) + physical_inactivity + loneliness + utility_shutoff + short_sleep + region is the model that has the lowest AIC and has a low max adjusted VIF. Due to these reasons we decided that this model would be the best one we can use.
+
 
 
 ```{r include=FALSE}
 # Create model with better multicollinearity
 poly_fit_lower <- lm(obesity ~ 1, data = cdc_final)
 poly_fit_upper <- lm(
-  obesity ~
-     poly(smoking, 2, raw = TRUE) + physical_inactivity + loneliness + short_sleep + region,
+  obesity ~ log(total_pop_18_plus) + physical_inactivity + loneliness + utility_shutoff + short_sleep + region,
   data = cdc_final
 )
 
@@ -99,6 +290,11 @@ car::vif(poly_model)
 ```
 
 
+```{r}
+cdc_final <- cdc_final[,c("location_id", "location_name", "region",
+  "obesity", "total_pop_18_plus", "physical_inactivity", "loneliness", "utility_shutoff", "short_sleep")]
+head(cdc_final)
+```
 
 
 Testing for Multicollinearity in the Model
@@ -108,17 +304,13 @@ Testing for Multicollinearity in the Model
 #Use vif function on model and round the numbers to 3 decimals
 round(car::vif(poly_model), 3)
 ```
-The results have the highest GVIF value at 4.405 which is well below the level to worry about multicollinearity of 10.
+The results have the highest GVIF value at 4.524 which is well below the level to worry about multicollinearity of 10.
 
 2nd: Multicollinearity Matrix
 ```{r}
 # Create multicollinearity matrix
 cor_matrix <- cor(cdc_final[, c(
-  "smoking",
-  "smoking_sq",
-  "physical_inactivity",
-  "loneliness",
-  "short_sleep"
+  "total_pop_18_plus", "physical_inactivity", "loneliness", "utility_shutoff", "short_sleep"
 )])
 
 #Display multicollinearity matrix
@@ -132,7 +324,7 @@ The multicollinearity matrix shows strong positive correlation between multiple 
 Analysis of Variables
 ```{r}
 #Dependent and Independent Variables
-variables <- c("obesity", "smoking", "physical_inactivity", "loneliness", "short_sleep")
+variables <- c("obesity", "total_pop_18_plus", "physical_inactivity", "loneliness", "utility_shutoff", "short_sleep")
 
 #Create Table
 summary_table <- data.frame(
@@ -144,13 +336,20 @@ summary_table <- data.frame(
   Standard_Deviation = sapply(cdc_final[variables], sd)
   )
 
-summary_table
+round(summary_table, 3)
 ```
 
+```{r}
+par(mfrow=c(2,3))
 
+hist(cdc_final[,"obesity"], xlab="Obesity Percentage", main="Histogram of Obesity", breaks=seq(0,70,by=2))
+hist(cdc_final[,"physical_inactivity"], xlab="Physical Inactivity Percentage", main="Histogram of Physical Inactivity", breaks=seq(0,70,by=2))
+hist(cdc_final[,"loneliness"], xlab="Loneliness Percentage", main="Histogram of Loneliness", breaks=seq(0,70,by=2))
+hist(cdc_final[,"short_sleep"], xlab="Short Sleep Percentage", main="Histogram of Short Sleep", breaks=seq(0,70,by=2))
+hist(cdc_final[,"utility_shutoff"], xlab="Utility Shutoff Percentage", main="Histogram of Utility Shutoff", breaks=seq(0,70,by=2))
+plot(cdc_final[,"region"], main="Bar Plot of Regions", ylab="Frequency", xlab="Regions")
 
-
-
+```
 
 
 
