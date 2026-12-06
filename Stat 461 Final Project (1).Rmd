@@ -1,0 +1,919 @@
+---
+title: "Stat 461 Final Project"
+author: "sdafasdfsafsdaf"
+date: "2026-11-19"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, results='hold')
+
+library(lmtest)
+#install sandwich package to compute covariance matrix estimators for when homoscedasticity is violated
+library(sandwich)
+library(car)
+library(MASS)
+library(ggplot2)
+```
+
+## Cleaning Raw CSV File
+
+```{r Cleaning Raw Data}
+setwd("C:/Users/awday/OneDrive/Regression R")
+
+cdc_data <- read.csv("PLACES__Local_Data_for_Better_Health,_County_Data,_2025_release_20261113.csv", header=T)
+
+#Define Regions Based from States
+northeast <- c("Connecticut", "Maine", "Massachusetts", "New Hampshire",
+               "Rhode Island", "Vermont", "New Jersey", "New York", "Pennsylvania")
+midwest <- c("Illinois", "Indiana", "Michigan", "Ohio", "Wisconsin",
+             "Iowa", "Kansas", "Minnesota", "Missouri", "Nebraska",
+             "North Dakota", "South Dakota")
+south <- c("Delaware", "Florida", "Georgia", "Maryland", "North Carolina",
+           "South Carolina", "Virginia", "West Virginia", "District of Columbia", "Alabama",
+           "Kentucky", "Mississippi", "Tennessee", "Arkansas", "Louisiana",
+           "Oklahoma", "Texas")
+west <- c("Arizona", "Colorado", "Idaho", "Montana", "Nevada", "New Mexico",
+          "Utah", "Wyoming", "Alaska", "California", "Hawaii", "Oregon",
+          "Washington")
+cdc_data$Region <- ifelse(cdc_data$StateDesc %in% northeast, "Northeast",
+                   ifelse(cdc_data$StateDesc %in% midwest, "Midwest",
+                   ifelse(cdc_data$StateDesc %in% south, "South",
+                   ifelse(cdc_data$StateDesc %in% west, "West", NA))))
+unique(cdc_data$StateDesc[is.na(cdc_data$Region)])
+
+cdc_ageadj <- cdc_data[cdc_data$Data_Value_Type == "Age-adjusted prevalence",]
+
+columns <- c("OBESITY","CSMOKING","BINGE", "LPA", "LACKTRPT", "EMOTIONSPT", "FOODSTAMP", "LONELINESS", "HOUSINSECU", "SHUTUTILITY", "FOODINSECU", "SLEEP")
+
+cdc_ageadj <- cdc_ageadj[cdc_ageadj$MeasureId %in% columns,]
+
+cdc_reshape <- reshape(cdc_ageadj,idvar=c("LocationID","Region","LocationName", "TotalPop18plus"), timevar="MeasureId", direction="wide")
+
+cdc_final <- cdc_reshape[, c("LocationID", "Region", "LocationName", "TotalPop18plus", "Data_Value.OBESITY", "Data_Value.CSMOKING", "Data_Value.BINGE", "Data_Value.LPA", "Data_Value.LACKTRPT", "Data_Value.EMOTIONSPT", "Data_Value.FOODSTAMP", "Data_Value.LONELINESS", "Data_Value.HOUSINSECU", "Data_Value.SHUTUTILITY", "Data_Value.FOODINSECU", "Data_Value.SLEEP")]
+
+names(cdc_final) <- c(
+  "location_id", "region", "location_name", "total_pop_18_plus",
+  "obesity", "smoking", "binge_drinking", "physical_inactivity",
+  "lack_transportation", "lack_social_support", "food_stamps",
+  "loneliness", "housing_insecurity", "utility_shutoff",
+  "food_insecurity", "short_sleep"
+)
+
+cdc_final <- cdc_final[complete.cases(cdc_final), ]
+# Convert total population 18 plus to numeric data type
+cdc_final$total_pop_18_plus <- as.numeric(gsub(",", "", as.character(cdc_final$total_pop_18_plus)))
+
+# convert region column to factor datatype
+cdc_final$region <- factor(cdc_final$region)
+rownames(cdc_final) <- as.character(cdc_final$location_id)
+
+head(cdc_final)
+nrow(cdc_final)
+```
+
+## Initial Multiple Linear Regression Model
+
+### Fitting Initial Multiple Linear Regression Model
+
+To fit the initial multiple linear regression model, we decided to use all the potential independent variables with the Akaike Information Criterion stepwise selection.
+
+```{r Fitting Initial Multi Regression Model}
+
+# fit the model with only the intercept
+initial_fit_lower <- lm(obesity ~ 1, data = cdc_final)
+# fit the model with all independent variables we are considering
+initial_fit_upper <- lm(
+  obesity ~
+    total_pop_18_plus +
+    smoking +
+    physical_inactivity +
+    lack_transportation +
+    lack_social_support +
+    food_stamps +
+    loneliness +
+    housing_insecurity +
+    utility_shutoff +
+    food_insecurity +
+    short_sleep + 
+    binge_drinking +
+    region,
+  data = cdc_final
+)
+
+# Fit the model using Akaike's Information Criterion
+initial_model <- step(initial_fit_lower, scope=list(lower = initial_fit_lower, upper=initial_fit_upper), direction = "both", trace = 0)
+
+summary(initial_model)
+```
+
+This method chose all the independent variables except for lack of transportation, housing insecurity, and food insecurity. Using the estimated coefficients from the summary output, the fitted model is:
+
+$$
+\begin{aligned}
+\hat{y} = 23.32 &+ 0.2514 x_1 - 5.565 x_2 - 1.371 x_3 - 4.972 x_4 + 0.2775 x_5 - 2.261 \times 10^{-6} x_6 + 0.1163 x_7 + 0.1223 x_8 + 0.1386 x_9 - 0.1933 x_{10} + 0.1626 x_{11} + 0.04732 x_{12}
+\end{aligned}
+$$
+
+Variable Definitions
+
+* **$y$ (`obesity`):** Age-adjusted prevalence obesity among adults (%)
+* **$x_1$ (`physical_inactivity`):** Age-adjusted prevalence of no leisure-time physical activity among adults (%)
+* **$x_2$ (`regionNortheast`):** Indicator variable equal to $1$ if located in the Northeast, $0$ otherwise *(Reference: Midwest)*
+* **$x_3$ (`regionSouth`):** Indicator variable equal to $1$ if located in the South, $0$ otherwise *(Reference: Midwest)*
+* **$x_4$ (`regionWest`):** Indicator variable equal to $1$ if located in the West, $0$ otherwise *(Reference: Midwest)*
+* **$x_5$ (`utility_shutoff`):** Age-adjusted prevalence of utility services shut-off threat in the past 12 months among adults (%)
+* **$x_6$ (`total_pop_18_plus`):** Total adult population aged 18 and older
+* **$x_7$ (`binge_drinking`):** Age-adjusted prevalence of binge drinking among adults (%)
+* **$x_8$ (`short_sleep`):** Age-adjusted prevalence of short sleep duration among adults (%)
+* **$x_9$ (`smoking`):** Age-adjusted prevalence of current cigarette smoking among adults (%)
+* **$x_{10}$ (`loneliness`):** Age-adjusted prevalence of loneliness among adults (%)
+* **$x_{11}$ (`lack_social_support`):** Age-adjusted prevalence of lack of social and emotional support among adults (%)
+* **$x_{12}$ (`food_stamps`):** Age-adjusted prevalence of receiving food stamps in the past 12 months among adults (%)
+
+### Testing Initial Regression Model Assumptions
+We use the Shapiro Wilk test to test the null hypothesis that the residuals come from a normal distribution versus the alternative hypothesis that the residuals do not come from a normal distribution at the $\alpha=0.05$ significance level. We use the Breusch-Pagan test to test the null hypothesis that the error variance is constant across the predictor variables which is also known as the assumption of homoscedasticity vs the alternative hypothesis that the error variance is not constant and depends on at least one of the predictor variables which is also known as the assumption of heteroscedasticity. We use the Durbin Watson test to test the null hypothesis that there is first order autocorrelation between adjacent residuals versus the alternative hypothesis that there is not first order autocorrelation between adjacent residuals.We know that if there is autocorrelation between the errors, then the errors are not independent, so this test helps us indicate if the errors are independent. 
+```{r Initial Multiiple Linear Regression Model Assumption Tests}
+shapiro.test(resid(initial_model))
+lmtest::bptest(initial_model)
+dwtest(initial_model)
+```
+The Shapiro-Wilk test has a p-value of 0.0019, so we reject the null hypothesis that the residuals come from a normal distribution and have evidence to support the alternative hypothesis that the residuals do not come from a normal distribution. The Breusch-Pagan test has a p-value below 2.2e-16, so we reject the null hypothesis of homoscedasticity, and have evidence to support the alternative hypothesis of heteroscedasticity at the $\alpha=0.05$ significance level. The Durbin-Watson test has a p-value of 0.1051, so we do not reject the null hypothesis that there is no first order autocorrelation between adjacent residuals at the $\alpha = 0.05$ significance level.
+
+To graphically check the normality of errors assumption, we graph a normal quantile quantile plot for the residuals. This graph plots the sample quantiles for the residuals against the theoretical quantiles of a normal distribution. If the errors follow a normal distribution, then we expect the residuals to stay close to the red reference line.
+
+```{r Initial Multiple Linear Regression Model Normal Q-Q Plot}
+# errors follow normal distribution
+qqnorm(resid(initial_model), main = "Initial Model Normal Q-Q Plot")
+qqline(resid(initial_model), col = "red", lwd = 3)
+```
+The Normal Q-Q Plot indicates that the residuals follow a mostly normal distribution except at more extreme quantiles especially at the theoretical quantiles below -2.5 and above 2.5.
+
+To check the linearity and homoscedasticity assumptions, we plot a residuals vs fitted values plot. This plot has a red line which is a smoothed trend line. A smoothed trend line is created using a non parametric regression technique that fits a curve using local regression instead of generating a single global equation. If the model is linear, then this line would ideally have a constant value of zero. If the model has constant variance, then at each fitted value the vertical spread of the residuals should be approximately equal. 
+
+To further check the constant variance assumption, we plot a scale-location plot. This takes the square root of the absolute value of the standardized residuals in order to diminish skewness and plots them against the fitted values. If the red smoothed trend line is roughly horizontal across the plot, then the assumption of homoscedasticity is met. 
+```{r Initial Multiple Linear Regression Model Linearity and Constant Variance Graphs}
+plot(initial_model, which=1, main="Initial Model Residuals vs Fitted")
+plot(initial_model, which=3, main="Initial Model Scale-Location")
+```
+
+On the fitted values vs residuals graph, the red smoothed trend line is below zero at fitted values around 25-30, above zero at fitted values around 35-40, and gradually declines from around 40 onward. This line indicates that there might be some slight nonlinearity. Futhermore, the vertical spread of the residuals is mostly the same across the fitted values which mostly supports the assumption of constant variance. However, in the scale location graph the smoothed trend line generated has a steep negative slope for fitted values below 30 which further indicates that the assumption of constant variance is violated. This negative slope is caused in part by the county with location id 6037 which is an extreme outlier and the only fitted value below 20. 
+
+To check for autocorrelation among the residuals, we plot the residuals in order from when each observation occurs in the model because observations do not have specific times associated with them. 
+
+```{r Initial Multiple Linear Model Residuals Over Time}
+plot(resid(initial_model), type = "b", xlab = "Observation", ylab = "Residuals", main = "Initial Model Residuals Over Observations")
+```
+The residuals do not appear to follow a clear pattern when plotted in sequence from where they appear in the model which leads us to believe that there is not significant auto correlation which suggests that errors may be independent.
+
+```{r Testing Multicollinearity Initial Multiple Linear Regression Model}
+vif(initial_model)
+```
+There is some multicollinearity with utility_shutoff but for the most part it is fine.
+
+To improve the homoscedasticity, we decided to use a Box-Cox transformation on the dependent variable of our model. The Box-Cox transformation is defined as:
+$$
+y(\lambda) = \begin{cases} 
+\dfrac{y^\lambda - 1}{\lambda} & \text{if } \lambda \neq 0 \\ 
+\ln(y) & \text{if } \lambda = 0 
+\end{cases}
+$$
+where $\lambda$ is the transformation parameter that we estimate.
+```{r Initial Model Box-Cox Transformation}
+bc <- MASS::boxcox(initial_model, lambda = seq(-3, 3, by = 0.1), plotit= FALSE)
+estimated_lambda <- bc$x[which.max(bc$y)]
+
+cat("Estimated lambda:", estimated_lambda, "\n")
+```
+
+The Box-Plot transformation returned an estimated lambda of 1.7.
+
+## Choosing Best Model That Passes Assumptions
+
+We decided to write a script to test all possible models and select the best model that passed the Durbin-Watson, Shapiro-Wilk tests, and Breusch-Pagan tests. Because none of the possible combinations of independent variables came close to passing the Breusch-Pagan test, we decided to only focus on passing the Durbin-Watson and Shapiro-Wilk tests. 
+
+Because the Box-Cox transformation for the previous model yielded an estimated lambda of 1.7, we decided to try to fit models with and without a squared transformation for the dependent variable. We decided to use a squared transformation instead of the exact Box-Cox transformation to make the model easier to interpret and because we did not notice much improvement in the homoscedasticity assumption using the exact transformation over the squared transformation. We are aware the the Box-Cox lambda changes with changes in the independent variables used but for the combinations of independent variables we tested we noticed that they all had an estimated lambda close to 2.
+
+```{r}
+
+# Minimum adjusted R-squared requirement
+R2_lower_bound <- 0.60
+
+# Significance level
+alpha <- 0.05
+
+# Maximum allowed GVIF
+GVIF_limit <- 10
+
+# Define predictor groups
+predictors <- c(
+  "total_pop_18_plus",
+  "smoking",
+  "binge_drinking",
+  "physical_inactivity",
+  "lack_transportation",
+  "lack_social_support",
+  "food_stamps",
+  "loneliness",
+  "housing_insecurity",
+  "utility_shutoff",
+  "food_insecurity",
+  "short_sleep",
+  "region"
+)
+
+# Create squared obesity variable
+cdc_final$obesity_sq <- cdc_final$obesity^2
+
+# Generate all possible combinations
+all_combinations <- list()
+
+for (i in 0:length(predictors)) {
+  if (i == 0) {
+    all_combinations[[length(all_combinations) + 1]] <- character(0)
+  } else {
+    all_combinations <- c(
+      all_combinations,
+      combn(predictors, i, simplify = FALSE)
+    )
+  }
+}
+
+# Store results
+results_list <- list()
+
+models_tested <- 0
+models_failed <- 0
+
+# Test both response variables
+responses <- c("obesity", "obesity_sq")
+
+for (response in responses) {
+
+  for (i in seq_along(all_combinations)) {
+
+    selected <- all_combinations[[i]]
+
+    # Create formula
+    if (length(selected) == 0) {
+      formula <- as.formula(paste(response, "~ 1"))
+    } else {
+      formula <- as.formula(
+        paste(response, "~", paste(selected, collapse = " + "))
+      )
+    }
+
+    # Fit model
+    current_model <- tryCatch(
+      lm(formula, data = cdc_final),
+      error = function(e) {
+        models_failed <<- models_failed + 1
+        NULL
+      }
+    )
+
+    if (is.null(current_model)) next
+
+    models_tested <- models_tested + 1
+
+    # Calculate adjusted R-squared
+    adjusted_r2 <- summary(current_model)$adj.r.squared
+
+    if (is.na(adjusted_r2) ||
+        adjusted_r2 < R2_lower_bound) next
+
+    # Calculate Shapiro-Wilk p-value
+    shapiro_p <- tryCatch(
+      shapiro.test(resid(current_model))$p.value,
+      error = function(e) NA_real_
+    )
+
+    if (is.na(shapiro_p) ||
+        shapiro_p <= alpha) next
+
+    # Calculate Durbin-Watson p-value
+    dw_p <- tryCatch(
+      lmtest::dwtest(current_model)$p.value,
+      error = function(e) NA_real_
+    )
+
+    if (is.na(dw_p) ||
+        dw_p <= alpha) next
+
+    # Calculate GVIF
+    vif_values <- tryCatch(
+      car::vif(current_model),
+      error = function(e) NULL
+    )
+
+    if (is.null(vif_values)) next
+
+    # Extract unadjusted GVIF values
+    if (is.matrix(vif_values)) {
+      gvif_values <- vif_values[, "GVIF"]
+    } else {
+      gvif_values <- vif_values
+    }
+
+    # Find maximum unadjusted GVIF
+    max_gvif <- max(gvif_values, na.rm = TRUE)
+
+    # Reject models with GVIF >= 10
+    if (is.na(max_gvif) ||
+        max_gvif >= GVIF_limit) next
+
+    # Save results
+    results_list[[length(results_list) + 1]] <- data.frame(
+      Response = response,
+      Model_Index = i,
+      Adjusted_R2 = adjusted_r2,
+      Shapiro_P = shapiro_p,
+      DW_P = dw_p,
+      Max_GVIF = max_gvif,
+      AIC = AIC(current_model),
+      Predictors = paste(selected, collapse = " + ")
+    )
+  }
+}
+
+# Combine results
+if (length(results_list) > 0) {
+
+  results <- do.call(rbind, results_list)
+
+  # Display top 5 models for each response by lowest AIC
+  for (response in responses) {
+
+    response_results <- results[
+      results$Response == response,
+    ]
+
+    response_results <- response_results[
+      order(response_results$AIC),
+    ]
+
+    cat("\n\n====================================\n")
+    cat("Top 5 Models:", response, "\n")
+    cat("====================================\n")
+
+    # Display only important statistics
+    display_results <- head(
+      response_results[, c(
+        "Model_Index",
+        "Adjusted_R2",
+        "Shapiro_P",
+        "DW_P",
+        "Max_GVIF",
+        "AIC"
+      )],
+      5
+    )
+      
+      print(display_results, row.names = FALSE)
+
+  }
+
+} else {
+
+  results <- data.frame()
+
+  cat("No models met the specified requirements.\n")
+
+}
+
+# Display search statistics
+cat("\nPredictor combinations:", length(all_combinations))
+cat("\nResponse variables:", length(responses))
+cat("\nTotal possible models:", length(all_combinations) * length(responses))
+cat("\nSuccessfully fitted:", models_tested)
+cat("\nFailed:", models_failed)
+cat("\nModels passing requirements:", nrow(results), "\n")
+
+```
+
+38 models out of 16384, 8192 for both dependent variables, passed the Shaprio and Durbin test as well as had a GVIF below 10. While both obesity and obesity^2 dependent variables have models that pass both the Shapiro and Durbin tests, the obesity models have a significantly better AIC than the obesity_sq. This leads us to go with the best performing obesity model. 
+
+## Best Obesity Squared Transformation Multiple Linear Regression Model
+
+### Fitting Best Obesity Squared Transformation Multiple Linear Regression Model
+
+The best obesity squared transformation model uses the physical inactivity, lack of transportation, lack of social support, loneliness, housing insecurity, utility, shutoff, food insecurity, short sleep, and region, so it has a great mix of independent variables across all categories. 
+
+```{r Fitting Transformation Model}
+transformation_model <- lm(obesity^2 ~  physical_inactivity + lack_transportation + lack_social_support + loneliness + housing_insecurity + utility_shutoff + food_insecurity + short_sleep + region, cdc_final)
+
+summary(transformation_model)
+```
+The fitted model is as follows
+
+$$
+\begin{aligned}
+\hat{y^2} &= 591.080 + 21.277 x_1 + 17.775 x_2 + 11.851 x_3 - 11.757 x_4 - 54.012 x_5 + 38.021 x_6 + 25.544 x_7 + 8.556 x_8 - 391.752 x_9 - 137.311 x_{10} - 393.119 x_{11}
+\end{aligned}
+$$
+
+Variable Definitions
+
+* **$y^2$ (`obesity^2`):** Squared age-adjusted prevalence of obesity among adults ($\%^2$)
+* **$x_1$ (`physical_inactivity`):** Age-adjusted prevalence of no leisure-time physical activity among adults (%)
+* **$x_2$ (`lack_transportation`):** Age-adjusted prevalence of lack of reliable transportation in the past 12 months among adults (%)
+* **$x_3$ (`lack_social_support`):** Age-adjusted prevalence of lack of social and emotional support among adults (%)
+* **$x_4$ (`loneliness`):** Age-adjusted prevalence of loneliness among adults (%)
+* **$x_5$ (`housing_insecurity`):** Age-adjusted prevalence of housing insecurity in the past 12 months among adults (%)
+* **$x_6$ (`utility_shutoff`):** Age-adjusted prevalence of utility services shut-off threat in the past 12 months among adults (%)
+* **$x_7$ (`food_insecurity`):** Age-adjusted prevalence of food insecurity in the past 12 months among adults (%)
+* **$x_8$ (`short_sleep`):** Age-adjusted prevalence of short sleep duration among adults (%)
+* **$x_9$ (`regionNortheast`):** Indicator variable equal to $1$ if located in the Northeast, $0$ otherwise *(Reference: Midwest)*
+* **$x_{10}$ (`regionSouth`):** Indicator variable equal to $1$ if located in the South, $0$ otherwise *(Reference: Midwest)*
+* **$x_{11}$ (`regionWest`):** Indicator variable equal to $1$ if located in the West, $0$ otherwise *(Reference: Midwest)*
+
+We rerun the Box-Cox transformation to check that the squared transformation is still appropriate with this model
+```{r Transformation Model Box-Cox Transformation}
+bc <- MASS::boxcox(transformation_model, lambda = seq(-3, 3, by = 0.1), plotit= FALSE)
+estimated_lambda <- bc$x[which.max(bc$y)]
+
+cat("Estimated lambda:", estimated_lambda, "\n")
+```
+
+The Box-Plot transformation has an estimated lambda of 1 so the squared transformation is appropriate for this model. 
+
+### Testing Best Obesity Squared Transformation Model Assumptions
+
+We use the Shapiro-Wilk, Breusch-Pagan, and Durbin-Watson tests on the best obesity squared transformation model.
+```{r Transformation Model Assumption Tests}
+
+shapiro.test(resid(transformation_model))
+lmtest::bptest(transformation_model)
+dwtest(transformation_model)
+```
+
+All the tests did not reject their null hypotheses at the $\alpha=0.05$ significance level except for the Breusch-Pagan test as expected, although it did show improvement with a p-value of 1.133e-08 which is not so small that R just says it is less than 2e-16 but it is still not close to passing the test. 
+
+To check for improvements in the linearity and homoscedasticity assumptions, we graph a residuals vs fitted values plot and a scale-location plot.
+
+```{r Transformation Model Linearity and Constant Variance Graphs}
+plot(transformation_model, which=1, main = "Transformation Model Residuals vs Fitted")
+plot(transformation_model, which=3, main = "Transformation Model Scale-Location")
+```
+
+The smoothed trend lines are approximately horizontal at zero on both these plots and the spread of the residuals appears constant at each fitted value, a clear improvement from the plot of the initial model. These plots are also better than the plots for the final model that we ended up choosing without the squared dependent variable transformation, but they are not so much better as to justify using this model over the final model with its advantages.
+
+## Final Multiple Linear Regression Model
+
+### Fitting Final Multiple Linear Regression Model
+
+The best model we found does not use any transformations for any of the independent variables or the dependent variable and it includes the total population 18 plus, smoking, binge drinking, physical inactivity, loneliness, housing insecurity, short sleep, and region independent variables. This model has a good mix of independent variables with smoking, binge drinking, physical inactivity, and short sleep being from the health risk behaviors category, loneliness and housing insecurity being from the health related social needs category with loneliness indicating a social problem and housing insecurity indicating an economic problem, and region and total population 18 plus providing insight into the type of county. 
+
+
+```{r Fitting Final Multiple Linear Regression Model}
+final_multi_model <- lm(obesity ~ total_pop_18_plus + smoking + binge_drinking + physical_inactivity + loneliness + housing_insecurity + short_sleep + region, cdc_final)
+summary(final_multi_model)
+
+# Get counties with extreme residuals greater than 5
+std_res <- rstandard(final_multi_model)
+idx_ext <- which(abs(std_res) > 5)
+matched_idx <- match(names(std_res)[idx_ext], rownames(cdc_final))
+outliers_ext <- data.frame(
+  location_id = cdc_final$location_id[matched_idx],
+  location_name = cdc_final$location_name[matched_idx],
+  std_resid = std_res[idx_ext],
+  fitted = fitted(final_multi_model)[idx_ext],
+  actual = final_multi_model$model$obesity[idx_ext],
+  row.names = NULL
+)
+print(outliers_ext)
+```
+
+To improve the heteroscedasticity assumption, we decided to remove the county with location id 6037 from the dataset because the absolute value of its standardized residual is > 5 in this model.
+
+```{r Fitting Final Multiple Linear Regression Model Without Outliers}
+remove_ids <- c("6037")
+cdc_final <- cdc_final[is.na(cdc_final$location_id) | !(as.character(cdc_final$location_id) %in% remove_ids), ]
+
+final_multi_model <- lm(obesity ~ total_pop_18_plus + smoking + binge_drinking + physical_inactivity + loneliness + housing_insecurity + short_sleep + region, cdc_final)
+summary(final_multi_model)
+```
+
+Using the estimated coefficients from the summary output, the fitted model is as follows:
+
+$$\begin{aligned}
+\hat{y} &= 22.66 - 3.066 \times 10^{-6} x_1 + 0.2084 x_2 + 0.1471 x_3 + 0.2228 x_4 - 0.1541 x_5 + 0.3336 x_6 + 0.1492 x_7 - 5.306 x_8 - 1.198 x_9 - 4.889 x_{10}
+\end{aligned}$$
+Variable Definitions
+
+- **$y$ (`obesity`):** Age-adjusted prevalence of obesity among adults (%)
+- **$x_1$ (`total_pop_18_plus`):** Total adult population aged 18 and older
+- **$x_2$ (`smoking`):** Age-adjusted prevalence of current cigarette smoking among adults (%)
+- **$x_3$ (`binge_drinking`):** Age-adjusted prevalence of binge drinking among adults (%)
+- **$x_4$ (`physical_inactivity`):** Age-adjusted prevalence of no leisure time physical activity among adults (%)
+- **$x_5$ (`loneliness`):** Age-adjusted prevalence of loneliness among adults (%)
+- **$x_6$ (`housing_insecurity`):** Age-adjusted prevalence of housing insecurity in the past 12 months among adults (%)
+- **$x_7$ (`short_sleep`):** Age-adjusted prevalence of short sleep duration among adults (%)
+- **$x_8$ (`regionNortheast`):** Indicator variable equal to $1$ if located in the Northeast, $0$ otherwise *(Reference: Midwest)*
+- **$x_9$ (`regionSouth`):** Indicator variable equal to $1$ if located in the South, $0$ otherwise *(Reference: Midwest)*
+- **$x_{10}$ (`regionWest`):** Indicator variable equal to $1$ if located in the West, $0$ otherwise *(Reference: Midwest)*
+
+### Testing Assumptions Final Multiple Linear Regression Model
+
+We again use the Shapiro Wilk test to test the null hypothesis that the residuals come from a normal distribution versus the alternative hypothesis that the residuals do not come from a normal distribution at the $\alpha=0.05$ significance level, we use the Breusch-Pagan test to test the null hypothesis of homoscedasticity vs the alternative hypothesis of heteroscedasticity at the $\alpha=0.05$ significance level, and we use the Durbin-Watson test to test the null hypothesis that there is first order autocorrelation between adjacent residuals versus the alternative hypothesis that there is not first order autocorrelation between adjacent residuals.
+
+```{r Final Multiple Linear Regression Model Assumption Tests}
+shapiro.test(resid(final_multi_model))
+lmtest::bptest(final_multi_model)
+dwtest(final_multi_model)
+```
+
+Because the Shapiro-Wilk test has a p-value of 0.1047, we do not reject the null hypothesis that the residuals follow a normal distribution and do not have sufficient evidence to suggest that the residuals do not follow a normal distribution at the $\alpha=0.05$ significance level. The Breusch-Pagan test result has a p-value of less than 2.2e-16 or very close to zero, so based on this test the constant variance assumption has not improved and we still reject the null hypothesis that homoscedasticity is present at the $\alpha=0.05$ significance level. However, the graphs in the next section show improvement toward homoscedasticity. The Durbin-Watson test has a p-value of 0.05841, so we do not reject the null hypothesis that there is no first order autocorrelation between adjacent residuals at the $\alpha = 0.05$ significance level.
+
+```{r Final Multiple Linear Regression Model Q-Q Plot}
+# errors follow normal distribution
+qqnorm(resid(final_multi_model), main = "Final Model Normal Q-Q Plot")
+qqline(resid(final_multi_model), col = "red", lwd = 3)
+```
+
+Like with the initial model, the Normal Q-Q plot shows the sample quantiles of the residuals drift away from the reference line below and above the theoretical quantiles of -2.5 and 2.5. However, below the theoretical quantile of -2.5, they are closer to the line compared to the initial model. 
+
+To test the assumptions of linearity and constant variance, we again use the fitted value against residuals and scale-location graphs. 
+
+```{r Final Multiple Linear Regression Model Linearity and Constant Variance Grpahs}
+# errors have constant variance and model is linear
+
+plot(final_multi_model, main = "Final Model Residuals vs Fitted", which=1)
+plot(final_multi_model, main = "Final Model Scale-Location", which=3)
+
+```
+
+On the fitted values against residuals graph, the smoothed trend line is below zero at fitted values around 22-37, above zero at fitted values around 37-39, gradually declines, and then increases slowly from around 43 onward. The line is much closer to zero across all the fitted values which tells us that the linearity and constant variance assumptions have improved. The scale-location graph also shows improvement in the constant variance assumption with the smoothed trend line having a more gradual negative slope for fitted values below 35. 
+
+We again plot the residuals in order from when each observation occurs in the model to check for autocorrelation among the residuals.
+
+```{r Final Multiple Linear Regression Model Residuals Over Time}
+plot(resid(final_multi_model), type = "b", xlab = "Observation", ylab = "Residuals", main = "Final Model Residuals Over Observations")
+```
+
+The residuals do not appear to follow a clear pattern when plotted in sequence from where they appear in the model which leads us to believe that there is not significant auto correlation which suggests the errors may be independent.
+
+```{r Testing Multicollinearty Final Multiple Linear Regression Model}
+round(car::vif(final_multi_model), 3)
+
+# Create multicollinearity matrix
+cor_matrix <- cor(cdc_final[, c(
+  "total_pop_18_plus", "smoking", "binge_drinking", "physical_inactivity", "loneliness", "housing_insecurity", "short_sleep"
+)])
+
+#Display multicollinearity matrix
+corrplot::corrplot(cor_matrix, method="color", outline=TRUE, addCoef.col="black", tl.col="black", mar = c(0, 0, 2, 0))
+```
+
+The multicollinearity matrix shows both strong positive and strong negative correlation between multiple variables. This will cause our coefficients to be less accurate when trying to understand how each variables affects obesity
+
+### Evaluating Final Model Independent and Dependent Variables
+
+Here we have a table of important information for each of the variables from our model. 
+```{r}
+#Dependent and Independent Variables
+variables <- c("obesity", "total_pop_18_plus", "smoking", "binge_drinking", "physical_inactivity", "loneliness", "housing_insecurity", "short_sleep")
+
+#Create Table
+summary_table <- data.frame(
+  Mean = sapply(cdc_final[variables], mean),
+  Median = sapply(cdc_final[variables], median),
+  Min = sapply(cdc_final[variables], min),
+  Max = sapply(cdc_final[variables], max),
+  Variance = sapply(cdc_final[variables], var),
+  Standard_Deviation = sapply(cdc_final[variables], sd)
+  )
+
+round(summary_table, 3)
+```
+
+We also have graphs showcasing the distribution of each variable.
+```{r}
+par(mfrow=c(2,3))
+
+hist(cdc_final[,"obesity"], xlab="Obesity Percentage", main="Histogram of Obesity", breaks=seq(0,70,by=2))
+hist(cdc_final[,"physical_inactivity"], xlab="Physical Inactivity Percentage", main="Histogram of Physical Inactivity", breaks=seq(0,70,by=2))
+hist(cdc_final[,"loneliness"], xlab="Loneliness Percentage", main="Histogram of Loneliness", breaks=seq(0,70,by=2))
+hist(cdc_final[,"short_sleep"], xlab="Short Sleep Percentage", main="Histogram of Short Sleep", breaks=seq(0,70,by=2))
+hist(cdc_final[,"smoking"], xlab="Smoking Percentage", main="Histogram of Smoking", breaks=seq(0,70,by=2))
+hist(cdc_final[,"housing_insecurity"], xlab="Housing Insecurity Percentage", main="Histogram of Housing Insecurity", breaks=seq(0,70,by=2))
+
+par(mfrow=c(1,2))
+hist(cdc_final[,"binge_drinking"], xlab="Binge Drinking Percentage", main="Histogram of Binge Drinking", breaks=seq(0,70,by=2))
+plot(cdc_final[,"region"], main="Bar Plot of Regions", ylab="Frequency", xlab="Regions")
+```
+
+```{r}
+car::avPlots(final_multi_model)
+```
+
+
+### Evaluating Final Multiple Linear Regression Model
+
+We created an ANOVA table for the final multiple linear regression model to show its overall performance.
+
+```{r Final Multiple Regression Model Overall ANOVA}
+# Extract regression coefficient estimates, dependent variable, fitted values, and residuals from final multi regression model
+b_fmm <- coef(final_multi_model)
+y_fmm <- model.response(model.frame(final_multi_model))
+fitted_fmm <- fitted(final_multi_model)
+res_fmm <- residuals(final_multi_model)
+
+# Calculate regression statistics
+df_reg_fmm <- length(b_fmm) - 1
+ss_reg_fmm <- sum((fitted_fmm - mean(y_fmm))^2)
+ms_reg_fmm <- ss_reg_fmm / df_reg_fmm
+
+# Calculate error statistics
+df_error_fmm <- final_multi_model$df.residual
+ss_error_fmm <- sum(res_fmm^2)
+ms_error_fmm <- ss_error_fmm / df_error_fmm
+
+# Calculate total statistics
+df_total_fmm <- df_reg_fmm + df_error_fmm
+ss_total_fmm <- ss_reg_fmm + ss_error_fmm
+
+# Calculate R^2 and Adjusted R^2
+r_sq_fmm <- ss_reg_fmm / ss_total_fmm
+adj_r_sq_fmm <- 1 - ((1 - r_sq_fmm) * df_total_fmm / df_error_fmm)
+
+# Calculate F test statistic and p-value
+f_val_fmm <- ms_reg_fmm / ms_error_fmm
+p_val_f_fmm <- pf(f_val_fmm, df1 = df_reg_fmm, df2 = df_error_fmm, lower.tail = FALSE)
+
+# Create ANOVA table
+overall_anova_table_fmm <- data.frame(
+  source = c("regression", "residual", "Total"),
+  df = c(df_reg_fmm, df_error_fmm, df_reg_fmm + df_error_fmm),
+  sum_sq = round(c(ss_reg_fmm, ss_error_fmm, ss_total_fmm), 4),
+  mean_sq = round(c(ms_reg_fmm, ms_error_fmm, NA), 4),
+  f_value = round(c(f_val_fmm, NA, NA), 3),
+  p_value = c(signif(p_val_f_fmm, 4), NA, NA),
+  row.names = NULL
+)
+
+# Display ANOVA table
+cat("\nTransformation Multi Linear Regression Model Overall ANOVA\n")
+print(overall_anova_table_fmm, row.names = FALSE)
+cat(sprintf(
+  "R-squared: %.4f | Adjusted R-squared: %.4f\n",
+  r_sq_fmm,
+  adj_r_sq_fmm
+))
+```
+
+This ANOVA table has a p-value very close to zero for the F-test with the null hypothesis of $H_0: \beta_1 = \beta_2 = \cdots = \beta_{10} = 0$ and the alternative hypothesis of ALOI, so we have evidence to suggest that this model is useful at the $\alpha=0.05$ significance level. We also have a great $R^2$ value of 0.7230 which indicates that 72.30% of the variance in the age adjusted prevalence of obesity among adults between counties is explained by the model as well as a great adjusted $R^2$ value of 0.7218.
+
+```{r Residuals Summary Table Final Multiple Regression Model}
+# Get vector of residuals at different quantiles
+q_res <- quantile(residuals(final_multi_model), c(0, 0.25, 0.5, 0.75, 1), names = FALSE)
+# Create table
+residuals_table <- data.frame(
+  min = q_res[1],
+  q1 = q_res[2],
+  median = q_res[3],
+  q3 = q_res[4],
+  max = q_res[5]
+)
+# Display table
+cat("Residuals Summary\n")
+print(round(residuals_table, 4), row.names = FALSE)
+```
+
+We see this model has a minimum residual of -9.4785, a maximum residual of 10.295, and a median residual of 0.01 which is close to zero. The model's predictions differ from the actual values by at most around 10 percentage points and close to 50% of the predictions differ from the actual values by fewer than 1.6 percentage points.
+
+We performed the t-tests and calculated the confidence intervals for each of the regression coefficients using their variances from the ordinary least squares variance matrix which is equal to $s^2 (X'X)^{-1}$ and from White's robust covariance matrix that does not assume homoscedasticity. White's robust covariance matrix is calculated using the `vcovHC()` function from the sandwich package with the type set to "HC0". It is equal to $$ (X'X)^{-1} X' \hat{\Omega} X (X'X)^{-1}$$ where $\hat{\Omega}$ is equal to a n by n matrix of the following form:
+$$
+\begin{pmatrix}
+e_1^2 & 0 & \cdots & 0 \\
+0 & e_2^2 & \cdots & 0 \\
+\vdots & \vdots & \ddots & \vdots \\
+0 & 0 & \cdots & e_n^2
+\end{pmatrix}
+$$
+
+```{r Final Multiple Linear Regression Model Coefficient Test Summary}
+# Get variance matrices and calculate standard error vectors
+v_ols_fmm <- vcov(final_multi_model)
+v_hc0_fmm <- sandwich::vcovHC(final_multi_model, type = "HC0")
+se_ols_fmm <- sqrt(diag(v_ols_fmm))
+se_hc0_fmm <- sqrt(diag(v_hc0_fmm))
+
+# Calculate t and p values
+t_ols_fmm <- b_fmm / se_ols_fmm
+t_hc0_fmm <- b_fmm / se_hc0_fmm
+p_ols_fmm <- 2 * pt(abs(t_ols_fmm), df = df_error_fmm, lower.tail = FALSE)
+p_hc0_fmm <- 2 * pt(abs(t_hc0_fmm), df = df_error_fmm, lower.tail = FALSE)
+
+# Create table
+coef_table <- data.frame(
+  term = names(b_fmm),
+  estimate = round(b_fmm, 4),
+  se_ols = round(se_ols_fmm, 4),
+  t_ols = round(t_ols_fmm, 4),
+  p_ols = signif(p_ols_fmm, 4),
+  se_hc0 = round(se_hc0_fmm, 4),
+  t_hc0 = round(t_hc0_fmm, 4),
+  p_hc0 = signif(p_hc0_fmm, 4),
+  row.names = NULL
+)
+
+# Display table
+options(width = 140)
+cat("\n Final Multiple Linear Regression Model Coefficient Estimates (Classical and Heteroscedasticity Consistent)\n")
+print(coef_table, row.names = FALSE)
+```
+
+We see that for each $\beta_i$ from $i = 0 \: \text{to} \: i=10$, the p-values for both classical and heteroscedasticity consistent t-tests with the null hypothesis that $\beta_i = 0$  and the alternative hypothesis that $\beta_i \neq 0$ are very close to zero, so for each $\beta_i$ we reject the null hypothesis that $\beta_i = 0$  and have evidence to support the alternative hypothesis that $\beta_i \neq 0$ which indicates that all the independent variables are statistically significant.
+
+```{r Final Multiple Regression Model 95% Confidence Intervals}
+# Calculate t critical value for 95% CIs
+t_crit_fmm <- qt(0.975, df = df_error_fmm)
+# Calculate 95% CIs and create table
+ci_table <- data.frame(
+  term = names(b_fmm),
+  ols_lower = round(b_fmm - t_crit_fmm * se_ols_fmm, 4),
+  ols_upper = round(b_fmm + t_crit_fmm * se_ols_fmm, 4),
+  hc0_lower = round(b_fmm - t_crit_fmm * se_hc0_fmm, 4),
+  hc0_upper = round(b_fmm + t_crit_fmm * se_hc0_fmm, 4),
+  row.names = NULL
+)
+
+# Display 95% CIs table
+cat("\n95% Confidence Intervals (Classical and Heteroscedacity Consistent)\n")
+print(ci_table, row.names = FALSE)
+```
+
+To show the final multiple linear regression model's performance, we plot an actual vs predicted values graph for the model. We color the points on a spectrum between blue and red with blue having the lowest absolute residuals and red having the highest absolute residuals and display a legend with the color of the points at the 10th, 50th, and 90th residual percentiles. We draw a red y = x line as a reference.
+
+```{r Actual vs Residuals Graph Final Multiple Linear Regression Model}
+# obtain residual vector
+actual <- model.response(model.frame(final_multi_model))
+pred   <- fitted(final_multi_model)
+res    <- abs(actual - pred)
+
+# generate colors from blue to red for each residual 
+# with blue being the lowest and red being the highest
+pal <- colorRampPalette(c("blue", "wheat", "red"))(100)
+colors <- pal[cut(res, breaks = 100, labels = FALSE)]
+plot(actual, pred, col = colors, pch = 16, cex = 0.7,
+     xlab = "Actual", ylab = "Predicted", main = "Actual vs. Predicted")
+# draw y = x line as reference
+abline(0, 1, col = "red", lwd = 2)
+# add a borderless legend to top left corner to show how point colors map to the
+# 10th, 50th, and 90th percentiles of residuals
+legend("topleft", legend = round(quantile(res, c(0.1, 0.5, 0.9)), 1),
+       col = pal[c(10, 50, 90)], pch = 16, title = "|Residual|", bty = "n")
+```
+This graph shows us that the model performs well overall with a clear positive relationship between the actual and predicted values.
+
+```{r Coefficient CI Plots Multiple Linear Regression Model}
+# Obtain estimates and ols 95% confidence intervals from ci_table
+est <- coef(final_multi_model)
+# Looks up each term name from est in ci_table$term, returns the row index, 
+# selects all rows in that exact order, keeps all columns, and uses drop = FALSE 
+# so that result stays a data frame
+ci <- ci_table[match(names(est), ci_table$term), , drop = FALSE]
+# combines lower and upper values from data frame into 2 column matrix
+ci <- cbind(lower = ci$ols_lower, upper = ci$ols_upper)
+# sets the row name labels as the estimate names
+rownames(ci) <- names(est)
+
+# Drop the intercept
+keep <- names(est) != "(Intercept)"
+est  <- est[keep]
+ci   <- ci[keep, , drop = FALSE]
+
+# Create vertical positions for coefficients
+y_pos <- seq_along(est)
+
+# Assign colors based on coefficient signs
+pt_colors <- ifelse(est >= 0, "blue", "red")
+
+# Add extra left margin for variable names
+par(mar = c(5, 16, 4, 6))
+
+# Plot coefficient estimates
+plot(
+  est, y_pos,
+  yaxt = "n",
+  xlim = range(c(ci, 0), na.rm = TRUE),
+  col = pt_colors,
+  pch = 16,
+  cex = 1.1,
+  xlab = "Coefficient Values 95% CI",
+  ylab = "",
+  main = "Coefficient 95% CIs"
+)
+
+# Add vertical line at zero
+abline(v = 0, col = "grey65", lwd = 1.2)
+
+# Draw horizontal confidence interval bars
+segments(
+  x0 = ci[, 1],
+  y0 = y_pos,
+  x1 = ci[, 2],
+  y1 = y_pos,
+  col = pt_colors,
+  lwd = 2
+)
+
+# Plot coefficient estimates over confidence intervals
+points(est, y_pos, col = pt_colors, pch = 16, cex = 1.1)
+
+# Add independent variable labels
+axis(
+  2,
+  at = y_pos,
+  labels = names(est),
+  las = 1,
+  tick = FALSE
+)
+```
+
+
+```{r hc0 Coefficient CI Plots Multiple Linear Regression Model}
+# Obtain estimates and hc0 95% confidence intervals from ci_table
+est <- coef(final_multi_model)
+# Looks up each term name from est in ci_table$term, returns the row index, 
+# selects all rows in that exact order, keeps all columns, and uses drop = FALSE 
+# so that result stays a data frame
+ci <- ci_table[match(names(est), ci_table$term), , drop = FALSE]
+# combines lower and upper values from data frame into 2 column matrix
+ci <- cbind(lower = ci$hc0_lower, upper = ci$hc0_upper)
+# sets the row name labels as the estimate names
+rownames(ci) <- names(est)
+
+# Drop the intercept
+keep <- names(est) != "(Intercept)"
+est  <- est[keep]
+ci   <- ci[keep, , drop = FALSE]
+
+# Create vertical positions for coefficients
+y_pos <- seq_along(est)
+
+# Assign colors based on coefficient signs
+pt_colors <- ifelse(est >= 0, "blue", "red")
+
+# Add extra left margin for variable names
+par(mar = c(5, 16, 4, 6))
+
+# Plot coefficient estimates
+plot(
+  est, y_pos,
+  yaxt = "n",
+  xlim = range(c(ci, 0), na.rm = TRUE),
+  col = pt_colors,
+  pch = 16,
+  cex = 1.1,
+  xlab = "Coefficient Values Heteroscedasticity Consistent 95% CIs",
+  ylab = "",
+  main = "Coefficient Heteroscedasticity Consistent 95% CIs"
+)
+
+# Add vertical line at zero
+abline(v = 0, col = "grey65", lwd = 1.2)
+
+# Draw horizontal confidence interval bars
+segments(
+  x0 = ci[, 1],
+  y0 = y_pos,
+  x1 = ci[, 2],
+  y1 = y_pos,
+  col = pt_colors,
+  lwd = 2
+)
+
+# Plot coefficient estimates over confidence intervals
+points(est, y_pos, col = pt_colors, pch = 16, cex = 1.1)
+
+# Add independent variable labels
+axis(
+  2,
+  at = y_pos,
+  labels = names(est),
+  las = 1,
+  tick = FALSE
+)
+
+```
+
+
+```{r}
+CI <- round(confint(final_multi_model, level = .95),3)
+CI <- CI[-which(rownames(CI) == "(Intercept)"), ]
+
+CI_DF <- data.frame(Variable=rownames(CI), Estimate = summary(final_multi_model)$coefficients[-1, "Estimate"], Lower_CI = CI[, 1], Upper_CI = CI[, 2])
+
+CI_DF
+
+ggplot2::ggplot(CI_DF, aes(x = Estimate, y = Variable)) + geom_point() + geom_errorbar(aes(xmin = Lower_CI, xmax = Upper_CI))
+```
+
+This graph shows the Confident Intervals of our coefficients in our model together. Although it appears that the population coefficient is 0 and therefore should not be in our model, it is actually significant as shown by earlier T-tests and is simple close to 0 based on how much higher the raw values are compared to our other percentage variables.
+
+
+
+
+
